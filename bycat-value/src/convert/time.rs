@@ -67,7 +67,7 @@ impl TryFrom<Value> for DateTime {
 #[cfg(feature = "chrono")]
 impl From<chrono::NaiveDate> for Date {
     fn from(value: chrono::NaiveDate) -> Self {
-        Date::new(value.day() as _, value.month() as _, value.year() as _)
+        Date::new(value.year() as _, value.month() as _, value.day() as _)
     }
 }
 
