@@ -19,29 +19,46 @@ pub enum Number {
     F64(f64),
 }
 
-impl PartialEq for Number {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Number::U8(l), Number::U8(r)) => l == r,
-            (Number::I8(l), Number::I8(r)) => l == r,
-            (Number::I16(l), Number::I16(r)) => l == r,
-            (Number::U16(l), Number::U16(r)) => l == r,
-            (Number::I32(l), Number::I32(r)) => l == r,
-            (Number::U32(l), Number::U32(r)) => l == r,
-            (Number::I64(l), Number::I64(r)) => l == r,
-            (Number::U64(l), Number::U64(r)) => l == r,
-            (Number::F32(l), Number::F32(r)) => floating::eq(l, r),
-            (Number::F64(l), Number::F64(r)) => floating::eq(l, r),
-            (l, r) => {
-                if l.is_float() && r.is_float() {
-                    let l = l.as_f64();
-                    let r = r.as_f64();
-                    floating::eq(l, r)
-                } else {
-                    l.as_u64() == r.as_u64()
-                }
+/// 2^64, as an f64. Every integer variant lies strictly within (-2^64, 2^64).
+const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
+
+/// A number normalized for cross-variant comparison.
+#[derive(Clone, Copy)]
+enum Repr {
+    Int(i128),
+    Float(f64),
+}
+
+/// Compare an integer with a float by numeric value, without losing precision.
+/// NaN is treated as greater than everything, matching `floating::cmp`.
+fn cmp_int_float(i: i128, f: f64) -> core::cmp::Ordering {
+    use core::cmp::Ordering;
+    if f.is_nan() || f >= TWO_POW_64 {
+        return Ordering::Less;
+    }
+    if f <= -TWO_POW_64 {
+        return Ordering::Greater;
+    }
+    // `f` is within the i128 range here, so the cast truncates toward zero.
+    let t = f as i128;
+    match i.cmp(&t) {
+        Ordering::Equal => {
+            let frac = f - (t as f64);
+            if frac > 0.0 {
+                Ordering::Less
+            } else if frac < 0.0 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
             }
         }
+        o => o,
+    }
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == core::cmp::Ordering::Equal
     }
 }
 
@@ -55,36 +72,29 @@ impl PartialOrd for Number {
 
 impl Ord for Number {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        match (self, other) {
-            (Number::U8(l), Number::U8(r)) => l.cmp(r),
-            (Number::I8(l), Number::I8(r)) => l.cmp(r),
-            (Number::I16(l), Number::I16(r)) => l.cmp(r),
-            (Number::U16(l), Number::U16(r)) => l.cmp(r),
-            (Number::I32(l), Number::I32(r)) => l.cmp(r),
-            (Number::U32(l), Number::U32(r)) => l.cmp(r),
-            (Number::I64(l), Number::I64(r)) => l.cmp(r),
-            (Number::U64(l), Number::U64(r)) => l.cmp(r),
-            (Number::F32(l), Number::F32(r)) => floating::cmp(l, r),
-            (Number::F64(l), Number::F64(r)) => floating::cmp(l, r),
-            (l, r) => {
-                if l.is_float() && r.is_float() {
-                    let l = l.as_f64();
-                    let r = r.as_f64();
-                    floating::cmp(l, r)
-                } else {
-                    l.as_u64().cmp(&r.as_u64())
-                }
-            }
+        match (self.repr(), other.repr()) {
+            (Repr::Int(l), Repr::Int(r)) => l.cmp(&r),
+            (Repr::Float(l), Repr::Float(r)) => floating::cmp(l, r),
+            (Repr::Int(l), Repr::Float(r)) => cmp_int_float(l, r),
+            (Repr::Float(l), Repr::Int(r)) => cmp_int_float(r, l).reverse(),
         }
     }
 }
 
 impl Hash for Number {
+    // Must agree with `Eq`: numbers that compare equal across variants
+    // (e.g. `I8(1)`, `U64(1)` and `F64(1.0)`) must hash identically.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        if self.is_float() {
-            floating::hash(&self.as_f64(), state)
-        } else {
-            self.as_u64().hash(state)
+        match self.repr() {
+            Repr::Int(i) => i.hash(state),
+            Repr::Float(f) => {
+                if f > -TWO_POW_64 && f < TWO_POW_64 && f == (f as i128) as f64 {
+                    // Integral float; hash like the equal integer.
+                    (f as i128).hash(state)
+                } else {
+                    floating::hash(&f, state)
+                }
+            }
         }
     }
 }
@@ -114,11 +124,20 @@ impl fmt::Display for Number {
 
 macro_rules! as_method {
     ($method: ident, $is_method: ident, $variant: ident, $ty: ty) => {
+        /// Converts with `as` semantics: integers wrap, floats saturate (NaN becomes 0).
         #[inline]
         pub fn $method(&self) -> $ty {
-            match self {
-                Self::$variant(i) => *i,
-                n => n.as_u64() as $ty,
+            match *self {
+                Number::U8(i) => i as $ty,
+                Number::I8(i) => i as $ty,
+                Number::U16(i) => i as $ty,
+                Number::I16(i) => i as $ty,
+                Number::U32(i) => i as $ty,
+                Number::I32(i) => i as $ty,
+                Number::U64(i) => i as $ty,
+                Number::I64(i) => i as $ty,
+                Number::F32(n) => n as $ty,
+                Number::F64(n) => n as $ty,
             }
         }
 
@@ -134,21 +153,22 @@ macro_rules! as_method {
 
 impl Number {
     #[inline]
-    pub fn as_u64(&self) -> u64 {
+    fn repr(&self) -> Repr {
         match *self {
-            Number::U8(i) => i as u64,
-            Number::I8(i) => i as u64,
-            Number::U16(i) => i as u64,
-            Number::I16(i) => i as u64,
-            Number::I32(i) => i as u64,
-            Number::U32(i) => i as u64,
-            Number::I64(i) => i as u64,
-            Number::U64(i) => i,
-            Number::F32(n) => n as u64,
-            Number::F64(n) => n as u64,
+            Number::U8(i) => Repr::Int(i as i128),
+            Number::I8(i) => Repr::Int(i as i128),
+            Number::U16(i) => Repr::Int(i as i128),
+            Number::I16(i) => Repr::Int(i as i128),
+            Number::U32(i) => Repr::Int(i as i128),
+            Number::I32(i) => Repr::Int(i as i128),
+            Number::U64(i) => Repr::Int(i as i128),
+            Number::I64(i) => Repr::Int(i as i128),
+            Number::F32(n) => Repr::Float(n as f64),
+            Number::F64(n) => Repr::Float(n),
         }
     }
 
+    as_method!(as_u64, is_u64, U64, u64);
     as_method!(as_i64, is_i64, I64, i64);
     as_method!(as_i8, is_i8, I8, i8);
     as_method!(as_u8, is_u8, U8, u8);
@@ -200,39 +220,48 @@ impl Number {
     }
 }
 
-macro_rules! expr {
-    ($e:expr) => {
-        $e
-    };
-}
-
+/// Arithmetic between two numbers.
+///
+/// - If either operand is a float, the result is a float: `F64` if either
+///   operand is `F64`, otherwise `F32`.
+/// - Otherwise the result keeps the type of the left operand. The operation is
+///   evaluated exactly (in `i128`) and then wrapped into that type, so mixed
+///   signedness (e.g. `U8(1) - I8(-1)`) gives the mathematically correct
+///   result, and overflow wraps instead of panicking.
+/// - Integer division by zero panics, like Rust's built-in integer division.
 macro_rules! arit_impl {
-    ($ty: ident, $input: expr, $method: ident, $op: expr) => {
-        $ty(v) => Number::$ty(expr!(v $op expr.$method()))
-    };
-    ($self: ident, $input: expr, $op: tt) => {
-        {
-            use Number::*;
-            match $self {
-                U8(v) => U8(expr!(v $op $input.as_u8())),
-                I8(v) => I8(expr!(v $op $input.as_i8())),
-                U16(v) => U16(expr!(v $op $input.as_u16())),
-                I16(v) => I16(expr!(v $op $input.as_i16())),
-                U32(v) => U32(expr!(v $op $input.as_u32())),
-                I32(v) => I32(expr!(v $op $input.as_i32())),
-                U64(v) => U64(expr!(v $op $input.as_u64())),
-                I64(v) => I64(expr!(v $op $input.as_i64())),
-                F32(v) => F32(expr!(v $op $input.as_f32())),
-                F64(v) => F64(expr!(v $op $input.as_f64())),
+    ($lhs: expr, $rhs: expr, $int_op: expr, $op: tt) => {{
+        let (lhs, rhs): (Number, Number) = ($lhs, $rhs);
+        match (lhs.repr(), rhs.repr()) {
+            (Repr::Int(l), Repr::Int(r)) => {
+                let v: i128 = $int_op(l, r);
+                match lhs {
+                    Number::U8(_) => Number::U8(v as u8),
+                    Number::I8(_) => Number::I8(v as i8),
+                    Number::U16(_) => Number::U16(v as u16),
+                    Number::I16(_) => Number::I16(v as i16),
+                    Number::U32(_) => Number::U32(v as u32),
+                    Number::I32(_) => Number::I32(v as i32),
+                    Number::U64(_) => Number::U64(v as u64),
+                    Number::I64(_) => Number::I64(v as i64),
+                    Number::F32(_) | Number::F64(_) => unreachable!(),
+                }
+            }
+            _ => {
+                if matches!(lhs, Number::F64(_)) || matches!(rhs, Number::F64(_)) {
+                    Number::F64(lhs.as_f64() $op rhs.as_f64())
+                } else {
+                    Number::F32(lhs.as_f32() $op rhs.as_f32())
+                }
             }
         }
-    };
+    }};
 }
 
 impl<V: Into<Number>> core::ops::Add<V> for Number {
     type Output = Number;
     fn add(self, rhs: V) -> Self::Output {
-        arit_impl!(self, rhs.into(), +)
+        arit_impl!(self, rhs.into(), i128::wrapping_add, +)
     }
 }
 
@@ -245,7 +274,7 @@ impl<V: Into<Number>> core::ops::AddAssign<V> for Number {
 impl<V: Into<Number>> core::ops::Sub<V> for Number {
     type Output = Number;
     fn sub(self, rhs: V) -> Self::Output {
-        arit_impl!(self, rhs.into(), -)
+        arit_impl!(self, rhs.into(), i128::wrapping_sub, -)
     }
 }
 
@@ -258,7 +287,7 @@ impl<V: Into<Number>> core::ops::SubAssign<V> for Number {
 impl<V: Into<Number>> core::ops::Mul<V> for Number {
     type Output = Number;
     fn mul(self, rhs: V) -> Self::Output {
-        arit_impl!(self, rhs.into(), *)
+        arit_impl!(self, rhs.into(), i128::wrapping_mul, *)
     }
 }
 
@@ -271,12 +300,114 @@ impl<V: Into<Number>> core::ops::MulAssign<V> for Number {
 impl<V: Into<Number>> core::ops::Div<V> for Number {
     type Output = Number;
     fn div(self, rhs: V) -> Self::Output {
-        arit_impl!(self, rhs.into(), /)
+        arit_impl!(self, rhs.into(), |l: i128, r: i128| l / r, /)
     }
 }
 
 impl<V: Into<Number>> core::ops::DivAssign<V> for Number {
     fn div_assign(&mut self, rhs: V) {
         *self = *self / rhs;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Number::{self, *};
+    use core::cmp::Ordering;
+    use core::hash::{Hash, Hasher};
+
+    fn hash_of(n: Number) -> u64 {
+        struct Fnv(u64);
+        impl Hasher for Fnv {
+            fn finish(&self) -> u64 {
+                self.0
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                for b in bytes {
+                    self.0 = (self.0 ^ *b as u64).wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        let mut h = Fnv(0xcbf29ce484222325);
+        n.hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn eq_across_variants() {
+        assert_eq!(I8(-1), I64(-1));
+        assert_eq!(U8(1), I64(1));
+        assert_eq!(U8(1), F64(1.0));
+        assert_eq!(F32(0.5), F64(0.5));
+        assert_eq!(F64(0.0), F64(-0.0));
+        assert_eq!(F64(f64::NAN), F32(f32::NAN));
+        assert_ne!(I8(-1), U64(u64::MAX));
+        assert_ne!(U8(1), F64(1.5));
+        assert_ne!(I8(-1), U8(255));
+        assert_ne!(I64(-1), F64(0.0));
+        assert_ne!(U64(u64::MAX), F64(u64::MAX as f64));
+    }
+
+    #[test]
+    fn ordering_across_variants() {
+        assert_eq!(I8(-1).cmp(&U8(1)), Ordering::Less);
+        assert_eq!(U8(1).cmp(&I8(-1)), Ordering::Greater);
+        assert_eq!(U8(1).cmp(&F64(1.5)), Ordering::Less);
+        assert_eq!(F64(1.5).cmp(&U8(1)), Ordering::Greater);
+        assert_eq!(I8(-1).cmp(&F64(-1.5)), Ordering::Greater);
+        assert_eq!(U64(u64::MAX).cmp(&F64(f64::INFINITY)), Ordering::Less);
+        assert_eq!(I64(i64::MIN).cmp(&F64(f64::NEG_INFINITY)), Ordering::Greater);
+        assert_eq!(U8(1).cmp(&F64(f64::NAN)), Ordering::Less);
+        assert_eq!(F64(f64::NAN).cmp(&U8(1)), Ordering::Greater);
+    }
+
+    #[test]
+    fn hash_matches_eq() {
+        let all = [
+            U8(1),
+            I8(1),
+            U64(1),
+            F32(1.0),
+            F64(1.0),
+            U8(0),
+            F64(0.0),
+            F64(-0.0),
+            I8(-1),
+            F64(-1.0),
+        ];
+        for a in all {
+            for b in all {
+                if a == b {
+                    assert_eq!(hash_of(a), hash_of(b), "{a:?} vs {b:?}");
+                }
+            }
+        }
+        assert_eq!(hash_of(F64(f64::NAN)), hash_of(F32(f32::NAN)));
+    }
+
+    #[test]
+    fn arithmetic() {
+        assert_eq!(U8(1) - I8(-1), U8(2));
+        assert_eq!(I8(5) + F64(-1.5), F64(3.5));
+        assert_eq!(I32(3) * F32(0.5), F32(1.5));
+        assert_eq!(F32(1.0) + I64(2), F32(3.0));
+        assert_eq!(F32(1.0) + F64(2.0), F64(3.0));
+        assert_eq!(I8(7) / I8(2), I8(3));
+        assert_eq!(U8(200) + U8(100), U8(44));
+        assert_eq!(U8(0) - U8(1), U8(255));
+        assert_eq!(U64(u64::MAX) * U64(u64::MAX), U64(1));
+        assert!(matches!(U8(1) + I8(-1), U8(0)));
+
+        let mut n = U8(1);
+        n += 2i32;
+        assert!(matches!(n, U8(3)));
+    }
+
+    #[test]
+    fn as_conversions() {
+        assert_eq!(F64(-1.5).as_i64(), -1);
+        assert_eq!(F64(-1.5).as_i8(), -1);
+        assert_eq!(F64(300.0).as_u8(), 255);
+        assert_eq!(I8(-1).as_i64(), -1);
     }
 }

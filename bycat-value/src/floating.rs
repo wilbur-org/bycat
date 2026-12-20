@@ -110,15 +110,6 @@ pub fn cmp<F: Float>(left: F, right: F) -> Ordering {
 }
 
 #[inline]
-pub fn eq<F: Float>(left: F, right: F) -> bool {
-    if left.is_nan() {
-        right.is_nan()
-    } else {
-        left == right
-    }
-}
-
-#[inline]
 pub fn hash<F: Float, H: Hasher>(f: &F, state: &mut H) {
     raw_double_bits(f).hash(state);
 }
@@ -135,6 +126,6 @@ fn raw_double_bits<F: Float>(f: &F) -> u64 {
     }
 
     let exp_u64 = exp as u16 as u64;
-    let sign_u64 = (sign > 0) as u64;
+    let sign_u64 = (sign < 0) as u64;
     (man & MAN_MASK) | ((exp_u64 << 52) & EXP_MASK) | ((sign_u64 << 63) & SIGN_MASK)
 }
