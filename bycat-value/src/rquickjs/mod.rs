@@ -49,7 +49,8 @@ impl<'js> FromJs<'js> for Value {
                     );
 
                     let date = DateTime::new(
-                        Date::new(year as _, month, day),
+                        // JavaScript months are zero-based
+                        Date::new(year as _, month + 1, day),
                         Time::from_hms(h as _, m as _, s as _),
                         TimeZone::UTC,
                     );

@@ -147,12 +147,8 @@ impl From<chrono::FixedOffset> for TimeZone {
 impl TryFrom<TimeZone> for chrono::FixedOffset {
     type Error = &'static str;
     fn try_from(value: TimeZone) -> Result<Self, Self::Error> {
-        if value.offset() < 0 {
-            chrono::FixedOffset::west_opt(value.offset())
-        } else {
-            chrono::FixedOffset::east_opt(value.offset())
-        }
-        .ok_or_else(|| "Invalid timezone")
+        // `east_opt` takes a signed offset, so it handles both directions.
+        chrono::FixedOffset::east_opt(value.offset()).ok_or_else(|| "Invalid timezone")
     }
 }
 
@@ -207,5 +203,23 @@ impl TryFrom<DateTime> for chrono::NaiveDateTime {
         let date = chrono::NaiveDate::try_from(value.date())?;
         let time = chrono::NaiveTime::try_from(value.time())?;
         Ok(chrono::NaiveDateTime::new(date, time))
+    }
+}
+
+#[cfg(all(test, feature = "chrono"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_keeps_its_sign_in_chrono() {
+        for secs in [-7200, 0, 7200] {
+            let offset = chrono::FixedOffset::try_from(TimeZone::from_secs(secs)).unwrap();
+            assert_eq!(offset.local_minus_utc(), secs);
+        }
+
+        let datetime: DateTime = "2026-01-01T12:00:00-02:00".parse().unwrap();
+        let converted = chrono::DateTime::<chrono::FixedOffset>::try_from(datetime).unwrap();
+        assert_eq!(converted.naive_utc().hour(), 14);
+        assert_eq!(DateTime::from(converted), datetime);
     }
 }

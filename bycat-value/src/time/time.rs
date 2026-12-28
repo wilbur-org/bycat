@@ -1,18 +1,17 @@
 use core::fmt::{self, Write};
 
-// fn is_leap(n: i16) -> bool {
-//     // Check if n is divisible by 4
-//     if n % 4 == 0 {
-//         // If it's divisible by 100, it should also be
-//         // divisible by 400 to be a leap year
-//         if n % 100 == 0 {
-//             return n % 400 == 0;
-//         }
-//         true
-//     } else {
-//         false
-//     }
-// }
+fn is_leap_year(year: i16) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: i16, month: u8) -> u8 {
+    match month {
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
 
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,15 +112,29 @@ pub struct Date {
 }
 
 impl Date {
+    /// Creates a date.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the date doesn't exist. See [`Date::new_opt`] for a fallible version.
     pub fn new(year: i16, month: u8, day: u8) -> Date {
-        if day > 31 || day < 1 || month > 12 || month < 1 {
-            panic!("Date")
+        match Self::new_opt(year, month, day) {
+            Some(date) => date,
+            None => panic!("invalid date: year {year}, month {month}, day {day}"),
+        }
+    }
+
+    /// Creates a date, or returns `None` if it doesn't exist in the (proleptic
+    /// Gregorian) calendar.
+    pub fn new_opt(year: i16, month: u8, day: u8) -> Option<Date> {
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+            return None;
         }
 
         // Most significant part first (with the year's sign bit flipped so negative
         // years sort first), so the derived ordering is chronological.
         let repr = (((year as u16 ^ 0x8000) as u32) << 16) | ((month as u32) << 8) | (day as u32);
-        Date { repr }
+        Some(Date { repr })
     }
 
     pub fn year(&self) -> i16 {
@@ -181,9 +194,27 @@ impl Time {
         Self::from_hmsn(hour, mins, secs, 0)
     }
 
+    /// Creates a time without checking its parts. See [`Time::from_hmsn_opt`] for a
+    /// checked version.
     pub fn from_hmsn(hour: u32, mins: u32, secs: u32, nano: u32) -> Time {
         let secs = hour * 3600 + mins * 60 + secs;
         Time { secs, frac: nano }
+    }
+
+    /// Creates a time, or returns `None` if any part is out of range.
+    ///
+    /// A leap second is represented as second 59 with `nano` from 1_000_000_000 up
+    /// to 1_999_999_999.
+    pub fn from_hmsn_opt(hour: u32, mins: u32, secs: u32, nano: u32) -> Option<Time> {
+        let max_nano = if secs == 59 {
+            1_999_999_999
+        } else {
+            999_999_999
+        };
+        if hour > 23 || mins > 59 || secs > 59 || nano > max_nano {
+            return None;
+        }
+        Some(Self::from_hmsn(hour, mins, secs, nano))
     }
 
     pub fn hour(&self) -> u32 {
@@ -322,6 +353,34 @@ mod tests {
             let date = Date::new(y, m, d);
             assert_eq!((date.year(), date.month(), date.day()), (y, m, d));
         }
+    }
+
+    #[test]
+    fn date_new_opt_checks_the_calendar() {
+        for (y, m, d) in [(2024, 2, 29), (2000, 2, 29), (2026, 4, 30), (2026, 12, 31)] {
+            assert!(Date::new_opt(y, m, d).is_some(), "{y}-{m}-{d}");
+        }
+        for (y, m, d) in [
+            (2026, 0, 1),
+            (2026, 13, 1),
+            (2026, 1, 0),
+            (2026, 1, 32),
+            (2026, 2, 29),
+            (1900, 2, 29),
+            (2026, 4, 31),
+        ] {
+            assert!(Date::new_opt(y, m, d).is_none(), "{y}-{m}-{d}");
+        }
+    }
+
+    #[test]
+    fn time_from_hmsn_opt_checks_the_parts() {
+        assert!(Time::from_hmsn_opt(23, 59, 59, 1_999_999_999).is_some());
+        assert!(Time::from_hmsn_opt(24, 0, 0, 0).is_none());
+        assert!(Time::from_hmsn_opt(0, 60, 0, 0).is_none());
+        assert!(Time::from_hmsn_opt(0, 0, 60, 0).is_none());
+        assert!(Time::from_hmsn_opt(0, 0, 58, 1_000_000_000).is_none());
+        assert!(Time::from_hmsn_opt(0, 0, 59, 2_000_000_000).is_none());
     }
 
     #[test]

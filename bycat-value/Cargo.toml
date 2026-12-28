@@ -23,7 +23,6 @@ chrono = { version = "0.4", default-features = false, optional = true }
 ryu = { version = "1", optional = true }
 
 udled = { version = "0.6" }
-udled-tokenizers = { version = "0.5" }
 
 klaver-util = { git = "https://github.com/fairy-render/klaver", features = [
   "chrono",
@@ -31,7 +30,7 @@ klaver-util = { git = "https://github.com/fairy-render/klaver", features = [
 
 uuid = { version = "1", optional = true }
 
-spin = { version = "0.10", optional = true }
+spin = { version = "0.12", optional = true }
 
 [dev-dependencies]
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
