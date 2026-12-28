@@ -597,7 +597,7 @@ dependencies = [
  "schemars",
  "serde",
  "spin 0.12.3",
- "udled",
+ "udled 0.10.1",
  "uuid",
 ]
 
@@ -1987,7 +1987,7 @@ dependencies = [
  "futures",
  "pin-project-lite",
  "rquickjs",
- "udled",
+ "udled 0.6.2",
  "udled-tokenizers 0.4.0",
 ]
 
@@ -2726,7 +2726,7 @@ source = "git+https://github.com/kildevaeld/router-rs#5072f8267825fead6558b41722
 dependencies = [
  "bitflags",
  "http",
- "udled",
+ "udled 0.6.2",
  "udled-tokenizers 0.5.0",
 ]
 
@@ -3704,12 +3704,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bdcc120010f3694af8893f4bf50f6bdba9b8c71d5ef74f6a9c72dce2833f5be1"
 
 [[package]]
+name = "udled"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54009a2d6624267716e30342c14ebf4f96a9ab6ebdef28c4b647484f094f42d3"
+
+[[package]]
 name = "udled-tokenizers"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "99da2eba91025d12ccbfa26a624a064529d108edae14ac123b84458919b9ab9a"
 dependencies = [
- "udled",
+ "udled 0.6.2",
 ]
 
 [[package]]
@@ -3718,7 +3724,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94b402a8f3d502dd808aea153b7796548301beffa36b84cb5fb9379c5632daa4"
 dependencies = [
- "udled",
+ "udled 0.6.2",
 ]
 
 [[package]]

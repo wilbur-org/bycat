@@ -68,7 +68,7 @@ where
     }
 
     fn peek(&self, reader: &mut Reader<'_, 'input, B>) -> bool {
-        reader.is(Peek(FOUR_DIGITS))
+        reader.is(Peek((Digit(10), Digit(10), Digit(10)), Digit(10)))
     }
 }
 
@@ -115,7 +115,7 @@ where
     }
 
     fn peek(&self, reader: &mut Reader<'_, 'input, B>) -> bool {
-        reader.is(Peek((TWO_DIGITS, ':')))
+        reader.is(Peek(TWO_DIGITS, ':'))
     }
 }
 
@@ -174,7 +174,7 @@ where
     }
 
     fn peek(&self, reader: &mut Reader<'_, 'input, B>) -> bool {
-        reader.is(Peek(('+'.or('-'), TWO_DIGITS)))
+        reader.is(Peek(('+'.or('-'), Digit(10)), Digit(10)))
     }
 }
 
@@ -200,7 +200,7 @@ where
     }
 
     fn peek(&self, reader: &mut Reader<'_, 'input, B>) -> bool {
-        reader.is(Peek((FOUR_DIGITS, '-')))
+        reader.is(Peek(FOUR_DIGITS, '-'))
     }
 }
 
@@ -274,5 +274,24 @@ mod tests {
         ] {
             assert!(text.parse::<DateTime>().is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn peek_requires_the_whole_prefix() {
+        fn is<T>(text: &str, parser: T) -> bool
+        where
+            T: for<'a> Tokenizer<'a, &'a [u8]>,
+        {
+            Input::new(text.as_bytes()).is(parser)
+        }
+
+        assert!(is("2026-01-01", DateParser));
+        assert!(!is("202-01-01", DateParser));
+        assert!(is("08:30:00", TimeParser));
+        assert!(!is("08-30", TimeParser));
+        assert!(is("+01:00", TimeZoneParser));
+        assert!(!is("+1:00", TimeZoneParser));
+        assert!(is("2026-01-01T00:00:00Z", DateTimeParser));
+        assert!(!is("20260101", DateTimeParser));
     }
 }
