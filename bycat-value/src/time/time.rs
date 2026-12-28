@@ -15,12 +15,43 @@ use core::fmt::{self, Write};
 // }
 
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct DateTime {
     date: Date,
     time: Time,
     time_zone: TimeZone,
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date.
+fn days_from_civil(year: i16, month: u8, day: u8) -> i64 {
+    let y = year as i64 - (month <= 2) as i64;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = month as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+impl PartialOrd for DateTime {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DateTime {
+    /// Orders chronologically by the instant in time (i.e. with the time zone
+    /// offset applied). Values that denote the same instant but differ in
+    /// representation are tie-broken by their fields, so that the ordering stays
+    /// consistent with `Eq`.
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.instant()
+            .cmp(&other.instant())
+            .then_with(|| self.date.cmp(&other.date))
+            .then_with(|| self.time.cmp(&other.time))
+            .then_with(|| self.time_zone.cmp(&other.time_zone))
+    }
 }
 
 impl DateTime {
@@ -42,6 +73,15 @@ impl DateTime {
 
     pub fn time_zone(&self) -> TimeZone {
         self.time_zone
+    }
+
+    /// (seconds since the Unix epoch, nanoseconds) in UTC.
+    fn instant(&self) -> (i64, u32) {
+        let days = days_from_civil(self.date.year(), self.date.month(), self.date.day());
+        // `frac` may be >= 1e9 to represent a leap second.
+        let secs = days * 86_400 + self.time.secs as i64 - self.time_zone.offset as i64
+            + (self.time.frac / 1_000_000_000) as i64;
+        (secs, self.time.frac % 1_000_000_000)
     }
 }
 
@@ -78,20 +118,22 @@ impl Date {
             panic!("Date")
         }
 
-        let repr = ((day as u32) << 24) | ((month as u32) << 16) | ((year as u32) << 0);
+        // Most significant part first (with the year's sign bit flipped so negative
+        // years sort first), so the derived ordering is chronological.
+        let repr = (((year as u16 ^ 0x8000) as u32) << 16) | ((month as u32) << 8) | (day as u32);
         Date { repr }
     }
 
     pub fn year(&self) -> i16 {
-        ((self.repr >> 0) & 0x7FFF) as i16
+        ((self.repr >> 16) as u16 ^ 0x8000) as i16
     }
 
     pub fn day(&self) -> u8 {
-        ((self.repr >> 24) & 0xFF) as u8
+        (self.repr & 0xFF) as u8
     }
 
     pub fn month(&self) -> u8 {
-        ((self.repr >> 16) & 0xFF) as u8
+        ((self.repr >> 8) & 0xFF) as u8
     }
 }
 
@@ -267,4 +309,67 @@ pub(crate) fn write_hundreds(w: &mut (impl Write + ?Sized), n: u8) -> fmt::Resul
     let ones = b'0' + n % 10;
     w.write_char(tens as char)?;
     w.write_char(ones as char)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cmp::Ordering;
+
+    #[test]
+    fn date_roundtrip() {
+        for (y, m, d) in [(2024, 2, 29), (0, 1, 1), (-1, 12, 31), (-32768, 1, 1), (32767, 12, 31)] {
+            let date = Date::new(y, m, d);
+            assert_eq!((date.year(), date.month(), date.day()), (y, m, d));
+        }
+    }
+
+    #[test]
+    fn date_ordering_is_chronological() {
+        let dates = [
+            Date::new(-5, 6, 1),
+            Date::new(-1, 12, 31),
+            Date::new(1999, 12, 31),
+            Date::new(2000, 1, 1),
+            Date::new(2000, 1, 2),
+            Date::new(2000, 2, 1),
+            Date::new(2001, 1, 1),
+        ];
+        for w in dates.windows(2) {
+            assert!(w[0] < w[1], "{:?} < {:?}", w[0], w[1]);
+        }
+    }
+
+    #[test]
+    fn datetime_ordering_uses_instant() {
+        let utc = |h| DateTime::new(Date::new(2020, 1, 1), Time::from_hm(h, 0), TimeZone::UTC);
+        let plus1 = DateTime::new(
+            Date::new(2020, 1, 1),
+            Time::from_hm(2, 0),
+            TimeZone::from_secs(3600),
+        ); // 01:00Z
+        assert!(plus1 > utc(0));
+        assert!(plus1 < utc(2));
+        assert_eq!(plus1.cmp(&utc(1)) == Ordering::Equal, false);
+        assert_ne!(plus1, utc(1));
+
+        // crosses a date boundary
+        let late = DateTime::new(
+            Date::new(2020, 1, 1),
+            Time::from_hm(23, 0),
+            TimeZone::from_secs(-3600 * 5),
+        ); // 2020-01-02T04:00Z
+        let next = DateTime::new(Date::new(2020, 1, 2), Time::from_hm(3, 0), TimeZone::UTC);
+        assert!(late > next);
+
+        let a = DateTime::new(Date::new(2020, 1, 1), Time::from_hmsn(0, 0, 0, 5), TimeZone::UTC);
+        assert!(a > utc(0));
+    }
+
+    #[test]
+    fn days_from_civil_known() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+    }
 }
